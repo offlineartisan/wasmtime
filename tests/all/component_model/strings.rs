@@ -77,6 +77,13 @@ const STRINGS: &[&str] = &[
     //
     // 24 bytes in utf8, 13 units in utf16, first 8 usvs are latin1-compatible
     "à ascii ＶＷＸＹＺ",
+    // Multi-chunk strings exercising 16/32-unit SIMD boundaries, surrogate
+    // pairs straddling chunk boundaries, and non-ASCII -> ASCII re-entry.
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "café naïve résumé über àáâãäåæçèéêëìíîïðñòóôõöøùúûüýÿ café naïve résumé über 0123456789abcdef0123456789abcdef",
+    "0123456789abcde🚀🔥✨🎵🦀🌍🎉💡𝄞𐐷😀😎🤖⚡🌊🏔0123456789abcdef0123456789abcdef",
+    "🚀🔥✨🎵🦀🌍🎉💡𝄞𐐷😀😎🤖⚡🌊🏔🚀🔥✨🎵🦀🌍🎉💡𝄞𐐷😀😎🤖⚡🌊🏔",
+    "日本語テスト文字列・Ελληνικά・Кириллица・한국어・中文测试 0123456789abcdef0123456789abcdef",
 ];
 
 static ENCODINGS: [&str; 3] = ["utf8", "utf16", "latin1+utf16"];

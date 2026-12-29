@@ -1,5 +1,8 @@
 //! Implementation of string transcoding required by the component model.
 
+use super::transcode::{
+    run_utf8_to_utf16, run_utf16_to_latin1, run_utf16_to_utf8, run_utf16_to_utf16,
+};
 use crate::bail_bug;
 use crate::component::Instance;
 #[cfg(feature = "component-model-async")]
@@ -9,7 +12,6 @@ use crate::prelude::*;
 use crate::runtime::component::concurrent::{ResourcePair, ResumeThread, SuspensionTarget};
 use crate::runtime::vm::component::{ComponentInstance, VMComponentContext};
 use crate::runtime::vm::{HostResultHasUnwindSentinel, VMStore, VmSafe};
-use core::cell::Cell;
 use core::ptr::NonNull;
 use core::slice;
 use wasmtime_environ::component::*;
@@ -259,23 +261,6 @@ fn utf16_to_utf16(
     Ok(())
 }
 
-/// Transcodes utf16 to itself, returning whether all code points were inside of
-/// the latin1 space.
-fn run_utf16_to_utf16(src: &[u16], mut dst: &mut [u16]) -> Result<bool> {
-    let mut all_latin1 = true;
-    for ch in core::char::decode_utf16(src.iter().map(|i| u16::from_le(*i))) {
-        let ch = ch.map_err(|_| format_err!("invalid utf16 encoding"))?;
-        all_latin1 = all_latin1 && u8::try_from(u32::from(ch)).is_ok();
-        let result = ch.encode_utf16(dst);
-        let size = result.len();
-        for item in result {
-            *item = item.to_le();
-        }
-        dst = &mut dst[size..];
-    }
-    Ok(all_latin1)
-}
-
 /// Converts a latin1 string to a latin1 string.
 ///
 /// Given that all byte sequences are valid latin1 strings this is simply a
@@ -352,16 +337,6 @@ fn utf8_to_utf16(
     Ok(CopySizeReturn(result))
 }
 
-fn run_utf8_to_utf16(src: &[u8], dst: &mut [u16]) -> Result<usize> {
-    let src = core::str::from_utf8(src).map_err(|_| format_err!("invalid utf8 encoding"))?;
-    let mut amt = 0;
-    for (i, dst) in src.encode_utf16().zip(dst) {
-        *dst = i.to_le();
-        amt += 1;
-    }
-    Ok(amt)
-}
-
 struct SizePair {
     src_read: usize,
     dst_written: usize,
@@ -393,44 +368,10 @@ fn utf16_to_utf8(
     first_pass: u32,
 ) -> Result<SizePair> {
     // SAFETY: integers are valid for every bit pattern.
-    let (src, mut dst) =
+    let (src, dst) =
         unsafe { buffers::<u16, u8>(store, instance, (from, src, src_len), (to, dst, dst_len)) }?;
 
-    // This iterator will convert to native endianness and additionally count
-    // how many items have been read from the iterator so far. This
-    // count is used to return how many of the source code units were read.
-    let src_iter_read = Cell::new(0);
-    let src_iter = src.iter().map(|i| {
-        src_iter_read.set(src_iter_read.get() + 1);
-        u16::from_le(*i)
-    });
-
-    let mut src_read = 0;
-    let mut dst_written = 0;
-
-    for ch in core::char::decode_utf16(src_iter) {
-        let ch = ch.map_err(|_| format_err!("invalid utf16 encoding"))?;
-
-        // The spec mandates that the first pass of transcoding bails out on the
-        // first multibyte character.
-        if first_pass != 0 && u32::from(ch) >= 0x80 {
-            break;
-        }
-
-        // If the destination doesn't have enough space for this character
-        // then the loop is ended and this function will be called later with a
-        // larger destination buffer.
-        if dst.len() < 4 && dst.len() < ch.len_utf8() {
-            break;
-        }
-
-        // Record that characters were read and then convert the `char` to
-        // utf-8, advancing the destination buffer.
-        src_read = src_iter_read.get();
-        let len = ch.encode_utf8(dst).len();
-        dst_written += len;
-        dst = &mut dst[len..];
-    }
+    let (src_read, dst_written) = run_utf16_to_utf8(src, dst, first_pass != 0)?;
 
     log::trace!("utf16-to-utf8 {src_len}/{dst_len} => {src_read}/{dst_written}");
     Ok(SizePair {
@@ -556,15 +497,7 @@ fn utf16_to_latin1(
     let (src, dst) =
         unsafe { buffers::<u16, u8>(store, instance, (from, src, len), (to, dst, len)) }?;
 
-    let mut size = 0;
-    for (src, dst) in src.iter().zip(dst) {
-        let src = u16::from_le(*src);
-        match u8::try_from(src) {
-            Ok(src) => *dst = src,
-            Err(_) => break,
-        }
-        size += 1;
-    }
+    let size = run_utf16_to_latin1(src, dst);
     log::trace!("utf16-to-latin1 {len} => {size}");
     Ok(SizePair {
         src_read: size,
